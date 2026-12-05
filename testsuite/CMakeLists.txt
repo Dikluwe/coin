@@ -291,6 +291,8 @@ add_executable(CoinTests
 	TestSuiteMisc.cpp
 	InternalMacroTest.cpp
 	InternalSmallMapTest.cpp
+	SoHeightMapToNormalMapTest.cpp
+	Texture2OverrideTest.cpp
 	${COIN_TEST_SOURCES}
 )
 
@@ -1042,4 +1044,12 @@ if(COIN_BUILD_LEGACY_GL_RENDERER AND UNIX AND NOT APPLE AND HAVE_GLX)
     set_tests_properties(TextureCoordinateEnvironmentReflection_gl PROPERTIES
       SKIP_RETURN_CODE 77 LABELS texture-coordinates TIMEOUT 30)
   endif()
+endif()
+
+# Exercise the same clipping oracle when runtime FreeType is unavailable.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_test(NAME SoText2ExtendedRenderingBuiltinFont
+    COMMAND CoinSoText2ExtendedTest --render)
+  set_tests_properties(SoText2ExtendedRenderingBuiltinFont PROPERTIES
+    ENVIRONMENT "COIN_FORCE_FREETYPE_OFF=1" SKIP_RETURN_CODE 77 TIMEOUT 30)
 endif()
