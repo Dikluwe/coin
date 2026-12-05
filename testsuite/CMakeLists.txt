@@ -9,6 +9,18 @@ include(action-apply-exceptions/Tests.cmake)
 include(gl-render-exceptions/Tests.cmake)
 include(scene-texture-scene-policy/Tests.cmake)
 include(SbSmallMapTests.cmake)
+include(scene-texture-type/Tests.cmake)
+include(scene-texture-wrap/Tests.cmake)
+include(gl-context-maps/Tests.cmake)
+include(fonts/Tests.cmake)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND COIN_BUILD_SHARED_LIBS AND CMAKE_NM)
+  add_test(NAME LegacyExportedSymbols
+    COMMAND ${CMAKE_COMMAND}
+      "-DNM=${CMAKE_NM}"
+      "-DLIBRARY=$<TARGET_FILE:Coin>"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckLegacyExportedSymbols.cmake)
+endif()
 
 if(COIN_BUILD_LEGACY_GL_RENDERER)
   find_package(Threads REQUIRED)
@@ -104,9 +116,88 @@ if(COIN_BUILD_LEGACY_GL_RENDERER)
       set_tests_properties(BumpProgramGLX PROPERTIES SKIP_RETURN_CODE 77)
     endif()
   endif()
+  if(HAVE_VRML97 AND UNIX AND NOT APPLE AND HAVE_GLX)
+    add_executable(CoinTextureArrayTest reproducers/issue-722-texture-vbo/shapes.cpp)
+    target_include_directories(CoinTextureArrayTest PRIVATE
+      ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include
+      ${COIN_TARGET_INCLUDE_DIRECTORIES} ${X11_INCLUDE_DIR})
+    target_compile_definitions(CoinTextureArrayTest PRIVATE COIN_TEST_HAS_X11)
+    target_link_libraries(CoinTextureArrayTest Coin ${X11_LIBRARIES})
+    find_program(COIN_TEST_XVFB_RUN xvfb-run)
+    if(COIN_TEST_XVFB_RUN)
+      add_test(NAME TextureCoordinateArrayRendering
+        COMMAND ${COIN_TEST_XVFB_RUN} -a
+          ${CMAKE_CURRENT_SOURCE_DIR}/reproducers/issue-722-texture-vbo/matrix.sh
+          $<TARGET_FILE:CoinTextureArrayTest>)
+    else()
+      add_test(NAME TextureCoordinateArrayRendering
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/reproducers/issue-722-texture-vbo/matrix.sh
+          $<TARGET_FILE:CoinTextureArrayTest>)
+    endif()
+    # xvfb-run can report failure even after the child returns 77 when the
+    # virtual X server itself could not start.
+    set_tests_properties(TextureCoordinateArrayRendering PROPERTIES
+      SKIP_RETURN_CODE 77
+      SKIP_REGULAR_EXPRESSION "SKIP: no accessible X display for GLX rendering")
+
+    add_executable(CoinSharedCoordinateBenchmark EXCLUDE_FROM_ALL
+      reproducers/issue-833-shared-coordinates/benchmark.cpp)
+    target_include_directories(CoinSharedCoordinateBenchmark PRIVATE
+      ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include
+      ${COIN_TARGET_INCLUDE_DIRECTORIES})
+    target_link_libraries(CoinSharedCoordinateBenchmark Coin OpenGL::GL)
+  endif()
 endif()
 
 include(SoDepthBufferTests.cmake)
+
+if(UNIX AND NOT APPLE AND HAVE_GLX)
+  find_package(X11 QUIET)
+  if(X11_FOUND)
+    add_executable(CoinTextureSizeLimitTest TextureSizeLimitTest.cpp)
+    target_compile_definitions(CoinTextureSizeLimitTest PRIVATE COIN_INTERNAL HAVE_CONFIG_H)
+    target_include_directories(CoinTextureSizeLimitTest PRIVATE
+      ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include
+      ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR}/src
+      ${PROJECT_SOURCE_DIR}/include/Inventor/annex
+      ${COIN_TARGET_INCLUDE_DIRECTORIES} ${X11_INCLUDE_DIR})
+    target_link_libraries(CoinTextureSizeLimitTest
+      Coin ${COIN_TARGET_LINK_LIBRARIES} ${X11_LIBRARIES})
+
+    set(COIN_TEXTURE_LIMIT_CASES
+      invalid-dimensions
+      no-cap-2d
+      cap-2d
+      cap-keeps-proxy-2d
+      physical-2d
+      immutable-set-2d
+      immutable-unset-2d
+      empty-2d
+      zero-2d
+      negative-2d
+      junk-2d
+      suffix-2d
+      overflow-2d
+      no-cap-3d
+      cap-3d
+      cap-keeps-proxy-3d
+      physical-3d
+      unsupported-3d
+      empty-3d
+      zero-3d
+      negative-3d
+      junk-3d
+      suffix-3d
+      overflow-3d)
+    foreach(texture_limit_case ${COIN_TEXTURE_LIMIT_CASES})
+      add_test(NAME TextureSizeLimit_${texture_limit_case}
+        COMMAND CoinTextureSizeLimitTest ${texture_limit_case})
+      set_tests_properties(TextureSizeLimit_${texture_limit_case} PROPERTIES
+        LABELS texture-size-limit
+        SKIP_RETURN_CODE 77)
+    endforeach()
+  endif()
+endif()
 
 macro(create_testsuite input)
 	get_filename_component(FLNAME "${input}" NAME_WE)
@@ -178,6 +269,8 @@ foreach(INPUTFILE ${COIN_SRC_FILES})
 	create_testsuite(${INPUTFILE})
 endforeach()
 
+include(SoOffscreenRendererTests.cmake)
+
 # Create test cases for all scenes under models folder (this replaces StandardTests.cpp).
 # The original StandardTests.cpp also tested additional folders:
 # - "killers" with testInCorrectFile
@@ -186,6 +279,8 @@ endforeach()
 create_file_test("models" "testCorrectFile" false "incorrect")
 # bug039.iv and bug055-5.iv contain errors but load anyway: ignore for now
 create_file_test("models/io/incorrect" "testIncorrectFile" true "(bug039|bug055-5)")
+
+include(SuperimpositionDepthTests.cmake)
 
 # Include all extracted '*Tests.cpp' files in the target.
 FILE(GLOB COIN_TEST_SOURCES "${CMAKE_CURRENT_BINARY_DIR}/*Test.cpp")
@@ -241,6 +336,26 @@ if (USE_PTHREAD)
 endif()
 add_test(NAME CoinTests COMMAND CoinTests)
 
+if(HAVE_VRML97)
+  add_executable(SoVRMLElevationGridPublicTest
+    SoVRMLElevationGridPublicTest.cpp)
+  target_link_libraries(SoVRMLElevationGridPublicTest
+    Coin ${COIN_TARGET_LINK_LIBRARIES})
+  target_include_directories(SoVRMLElevationGridPublicTest PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_BINARY_DIR}/include
+    ${COIN_TARGET_INCLUDE_DIRECTORIES})
+  foreach(elevation_case
+      excess-details invalid-overflow per-quad-bindings raypick-cache
+      normal-cache-ccw)
+    add_test(NAME SoVRMLElevationGrid_${elevation_case}
+      COMMAND SoVRMLElevationGridPublicTest ${elevation_case})
+    set_tests_properties(SoVRMLElevationGrid_${elevation_case}
+      PROPERTIES LABELS vrml97-primitives)
+  endforeach()
+
+endif()
+
 # Keep the independent modes as separate CTest entries so a bad dimension,
 # callback path, or action reset is reported without masking the others.
 add_executable(CoinQuadMeshPrimitiveCountTest
@@ -257,6 +372,22 @@ foreach(_quadmesh_count_mode dimensions limits callbacks accumulation state)
     COMMAND CoinQuadMeshPrimitiveCountTest ${_quadmesh_count_mode})
 endforeach()
 
+add_executable(CoinQuadMeshPerFaceTest
+  quadmesh-per-face/QuadMeshPerFace.cpp)
+target_compile_features(CoinQuadMeshPerFaceTest PRIVATE cxx_std_11)
+target_link_libraries(CoinQuadMeshPerFaceTest
+  Coin ${COIN_TARGET_LINK_LIBRARIES})
+target_include_directories(CoinQuadMeshPerFaceTest PRIVATE
+  ${PROJECT_SOURCE_DIR}/include
+  ${PROJECT_BINARY_DIR}/include
+  ${COIN_TARGET_INCLUDE_DIRECTORIES})
+foreach(_quadmesh_face_mode defaults controls material normal combined aliases generated vertex-property empty)
+  foreach(_quadmesh_face_action callback pick)
+    add_test(NAME QuadMeshPerFace_${_quadmesh_face_mode}_${_quadmesh_face_action}
+      COMMAND CoinQuadMeshPerFaceTest ${_quadmesh_face_mode} ${_quadmesh_face_action})
+  endforeach()
+endforeach()
+
 # Exercise cleanup after the tree subsystem's normal-priority shutdown hook.
 add_executable(CcRbptreeCleanupTest CcRbptreeCleanupTest.cpp)
 target_link_libraries(CcRbptreeCleanupTest Coin ${COIN_TARGET_LINK_LIBRARIES})
@@ -264,6 +395,8 @@ target_include_directories(CcRbptreeCleanupTest PRIVATE
   ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include
   ${COIN_TARGET_INCLUDE_DIRECTORIES})
 add_test(NAME CcRbptreeCleanupDuringShutdown COMMAND CcRbptreeCleanupTest)
+
+include(SoAnnotationDepthTests.cmake)
 
 # Keep this regression test in a fresh process: the unfixed implementation corrupts
 # SoTempPath's internal empty-list storage before ordinary assertions can
@@ -284,6 +417,8 @@ add_test(NAME SoTempPathReplaceTail_empty_noop
 
 add_subdirectory(xml-c-api/c-headers)
 add_subdirectory(xml-c-api/entity-abi)
+
+include(SoDepthBufferEngineTests.cmake)
 
 # Compile the private XML utility into its test so the function does not need
 # to become a public DLL symbol on Windows.
@@ -521,6 +656,8 @@ if(DISABLE_WARNING_TAUTOLOGCOMPARE)
 	target_compile_options(CoinTests PUBLIC -Wno-tautological-compare)
 endif()
 
+include(AllocationHookContracts.cmake)
+
 # These cases inspect the global queues and disable realTime. Keep each in
 # its own process to avoid changing the shared CoinTests sensor state.
 add_executable(CoinSensorSchedulingTest SensorSchedulingTest.cpp)
@@ -576,6 +713,15 @@ if(COIN_BUILD_LEGACY_GL_RENDERER AND UNIX AND NOT APPLE AND HAVE_GLX)
   endif()
 endif()
 
+# Public CPU-only primitive/detail regressions; no GL context or display needed.
+add_executable(CoinLineDetailTest LineDetailTest.cpp)
+target_link_libraries(CoinLineDetailTest Coin ${COIN_TARGET_LINK_LIBRARIES})
+target_include_directories(CoinLineDetailTest PRIVATE
+  ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include
+  ${COIN_TARGET_INCLUDE_DIRECTORIES})
+add_test(NAME LineDetails_native COMMAND CoinLineDetailTest native)
+add_test(NAME LineDetails_assembler COMMAND CoinLineDetailTest assembler)
+
 # Offscreen text must contribute bounds before camera fitting.
 add_executable(CoinSoText2BoundsTest SoText2BoundsTest.cpp)
 target_link_libraries(CoinSoText2BoundsTest PRIVATE Coin)
@@ -587,6 +733,11 @@ add_executable(CoinSoText2ExtendedTest SoText2ExtendedTest.cpp)
 target_link_libraries(CoinSoText2ExtendedTest PRIVATE Coin)
 target_include_directories(CoinSoText2ExtendedTest PRIVATE
   ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HAVE_GLX AND X11_FOUND)
+  target_compile_definitions(CoinSoText2ExtendedTest PRIVATE COIN_TEST_HAS_X11)
+  target_include_directories(CoinSoText2ExtendedTest PRIVATE ${X11_INCLUDE_DIR})
+  target_link_libraries(CoinSoText2ExtendedTest PRIVATE ${X11_LIBRARIES})
+endif()
 add_test(NAME SoText2ExtendedBounds COMMAND CoinSoText2ExtendedTest)
 add_test(NAME SoText2ExtendedRendering COMMAND CoinSoText2ExtendedTest --render)
 set_tests_properties(SoText2ExtendedRendering PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
@@ -596,6 +747,11 @@ add_executable(CoinSoText2ViewAllAudit SoText2ViewAllAudit.cpp)
 target_link_libraries(CoinSoText2ViewAllAudit PRIVATE Coin)
 target_include_directories(CoinSoText2ViewAllAudit PRIVATE
   ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HAVE_GLX AND X11_FOUND)
+  target_compile_definitions(CoinSoText2ViewAllAudit PRIVATE COIN_TEST_HAS_X11)
+  target_include_directories(CoinSoText2ViewAllAudit PRIVATE ${X11_INCLUDE_DIR})
+  target_link_libraries(CoinSoText2ViewAllAudit PRIVATE ${X11_LIBRARIES})
+endif()
 
 add_test(NAME SoText2ViewAllSingleCall COMMAND CoinSoText2ViewAllAudit)
 set_tests_properties(SoText2ViewAllSingleCall PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)

@@ -838,7 +838,6 @@ SoSceneTexture2P::updateFrameBuffer(SoState * state, const float COIN_UNUSED_ARG
     // Cache the request even if allocation used the fallback format.
     fbodata->fbo_requestedtype = requestedtype;
 
-    // FIXME: for some reason we need to do this every frame. Investigate why.
     if (requestedtype == SoSceneTexture2::DEPTH) {
       assert(fbodata->fbo_depthmap != NULL);
       this->glimage->setGLDisplayList(fbodata->fbo_depthmap, state,

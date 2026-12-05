@@ -42,7 +42,10 @@ main()
 {
   SoDB::init();
   coin_setenv("COIN_FORCE_FONTCONFIG_OFF", "1", 1);
-  if (!cc_flwft_initialize()) return 77;
+  if (!cc_flwft_initialize()) {
+    SoDB::finish();
+    return 77;
+  }
 
   const bool matched = check_font("Helvetica", CFSTR("Helvetica")) &&
     check_font("Helvetica:Bold", CFSTR("Helvetica-Bold"));
