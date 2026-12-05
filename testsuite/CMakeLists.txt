@@ -59,6 +59,13 @@ target_include_directories(CoinTextureArrayBudgetTest PRIVATE
 target_link_libraries(CoinTextureArrayBudgetTest Coin ${COIN_TARGET_LINK_LIBRARIES})
 add_test(NAME TextureCoordinateArrayBudget COMMAND CoinTextureArrayBudgetTest)
 
+if(COIN_THREADSAFE)
+  find_package(Threads REQUIRED)
+  add_executable(CoinSoBaseRefCountThreadTest SoBaseRefCountThreadTest.cpp)
+  target_link_libraries(CoinSoBaseRefCountThreadTest Coin Threads::Threads)
+  add_test(NAME SoBaseRefCountThread COMMAND CoinSoBaseRefCountThreadTest)
+endif()
+
 add_executable(CoinNestedCachingTest NestedCachingTest.cpp)
   target_link_libraries(CoinNestedCachingTest Coin)
   target_include_directories(CoinNestedCachingTest PRIVATE
