@@ -352,6 +352,20 @@ foreach(_quad_strip_pick_scenario
     COMMAND CoinQuadStripPickOrderTest ${_quad_strip_pick_scenario})
 endforeach()
 
+add_executable(CoinPickedPointNormalTransformTest
+  picked-point-normal-transform/main.cpp)
+target_compile_features(CoinPickedPointNormalTransformTest PRIVATE cxx_std_11)
+target_link_libraries(CoinPickedPointNormalTransformTest
+  Coin ${COIN_TARGET_LINK_LIBRARIES})
+target_include_directories(CoinPickedPointNormalTransformTest PRIVATE
+  ${PROJECT_SOURCE_DIR}/include
+  ${PROJECT_BINARY_DIR}/include
+  ${COIN_TARGET_INCLUDE_DIRECTORIES})
+foreach(_picked_normal_group world hierarchy controls ownership)
+  add_test(NAME PickedPointNormal_${_picked_normal_group}
+    COMMAND CoinPickedPointNormalTransformTest ${_picked_normal_group})
+endforeach()
+
 if(HAVE_VRML97)
   add_executable(SoVRMLTextLayoutPublicTest
     SoVRMLTextLayoutPublicTest.cpp)
