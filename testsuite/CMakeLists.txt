@@ -35,6 +35,13 @@ include(scene-texture-scene-policy/Tests.cmake)
 include(scene-texture-background/Tests.cmake)
 include(scene-texture-transparency/Tests.cmake)
 include(SbSmallMapTests.cmake)
+
+add_executable(CoinRayPickChildBVHStateTest RayPickChildBVHStateTest.cpp)
+target_include_directories(CoinRayPickChildBVHStateTest PRIVATE
+  ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+target_link_libraries(CoinRayPickChildBVHStateTest Coin)
+add_test(NAME RayPickChildBVHState COMMAND CoinRayPickChildBVHStateTest)
+
 include(scene-texture-type/Tests.cmake)
 include(scene-texture-wrap/Tests.cmake)
 include(gl-context-maps/Tests.cmake)
