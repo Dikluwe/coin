@@ -34,9 +34,6 @@
 #ifndef COIN_BASIC_H
 #define COIN_BASIC_H
 
-/* Whether this Coin library contains the LegacyGL renderer. */
-#cmakedefine01 COIN_HAVE_LEGACY_GL_RENDERER
-
 /*
   NOTE: basic.h is automatically generated from basic.h.in, so don't
   edit basic.h directly.
@@ -44,7 +41,14 @@
 
 /* *********************************************************************** */
 
-/* Documented for Doxygen in SoDB.cpp. */
+/**
+ * \brief A portable boolean type used by the Coin API.
+ *
+ * SbBool predates widespread support for the C++ \c bool keyword. It is an
+ * integer typedef rather than a class; use \c TRUE and \c FALSE for its values.
+ *
+ * \ingroup coin_base
+ */
 typedef int SbBool;
 
 #ifdef DOXYGEN_SKIP_THIS

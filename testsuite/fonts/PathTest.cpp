@@ -49,8 +49,10 @@ main(int argc, char ** argv)
   text->string = "A";
   root->addChild(text);
 
-  SoGetBoundingBoxAction action(SbViewportRegion(64, 64));
-  action.apply(root);
+  {
+    SoGetBoundingBoxAction action(SbViewportRegion(64, 64));
+    action.apply(root);
+  }
   root->unref();
   SoDB::finish();
 

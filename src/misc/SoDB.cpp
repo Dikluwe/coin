@@ -30,20 +30,6 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 \**************************************************************************/
 
-/// * !
-//  \typedef int SbBool
-//  \brief SbBool is a compiler portable boolean type.
-//
-//  \ingroup coin_base
-//
-//  SbBool is meant to be a "compiler portable" way of defining a
-//  boolean type, since there are older compilers out there which don't
-//  support the ISO-standard C++ \c bool keyword.
-//
-//  SbBool is not really a class, just a \c typedef.
-// * / 
-
-
 /* *********************************************************************** */
 
 /*!
@@ -1189,15 +1175,33 @@ void
 SoDB::endNotify(void)
 {
   SoDBP::notificationcounter--;
-  if (SoDBP::notificationcounter == 0) {
-    // Process zero-priority sensors after notification has been done.
-    SoSensorManager * sm = SoDB::getSensorManager();
-    if (sm->isDelaySensorPending()) sm->processImmediateQueue();
+  try {
+    if (SoDBP::notificationcounter == 0) {
+      // Process zero-priority sensors after notification has been done.
+      SoSensorManager * sm = SoDB::getSensorManager();
+      if (sm->isDelaySensorPending()) sm->processImmediateQueue();
+    }
+  }
+  catch (...) {
+#ifdef COIN_THREADSAFE
+    (void) cc_recmutex_internal_notify_unlock();
+#endif // COIN_THREADSAFE
+    throw;
   }
 #ifdef COIN_THREADSAFE
   (void) cc_recmutex_internal_notify_unlock();
 #endif // COIN_THREADSAFE
 
+}
+
+// Finish a failed notification propagation without draining queued sensors.
+void
+SoDBP::abortNotify(void)
+{
+  SoDBP::notificationcounter--;
+#ifdef COIN_THREADSAFE
+  (void) cc_recmutex_internal_notify_unlock();
+#endif // COIN_THREADSAFE
 }
 
 /*!

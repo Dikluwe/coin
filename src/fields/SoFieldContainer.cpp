@@ -52,6 +52,8 @@
 
 #include <cstring>
 #include <cassert>
+#include <exception>
+#include <memory>
 
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -66,9 +68,17 @@
 #include <Inventor/fields/SoSField.h>
 #include <Inventor/fields/SoSFImage.h>
 #include <Inventor/fields/SoSFImage3.h>
+#include <Inventor/fields/SoSFEngine.h>
+#include <Inventor/fields/SoMFEngine.h>
+#include <Inventor/fields/SoSFNode.h>
+#include <Inventor/fields/SoMFNode.h>
+#include <Inventor/fields/SoSFPath.h>
+#include <Inventor/fields/SoMFPath.h>
 #include <Inventor/lists/SoFieldList.h>
+#include <Inventor/misc/SoChildList.h>
 #include <Inventor/misc/SoProto.h>
 #include <Inventor/misc/SoProtoInstance.h>
+#include <Inventor/nodes/SoNode.h>
 #include <Inventor/threads/SbStorage.h>
 
 #include <Inventor/SbTypeInfo.h>
@@ -81,8 +91,10 @@
 #define COIN_INTERNAL
 
 #include "tidbitsp.h"
+#include "fields/SoFieldContainerCopyP.h"
 #include "misc/SbHash.h"
 #include "io/SoWriterefCounter.h"
+#include "threads/threadsutilp.h"
 #include "coindefs.h" // COIN_STUB()
 #include "SbBasicP.h"
 
@@ -112,12 +124,31 @@ SoType SoFieldContainer::classTypeId STATIC_SOTYPE_INIT;
 // used by setUserData() and getUserData()
 typedef SbHash<const SoFieldContainer *, void *> UserDataMap;
 static UserDataMap * sofieldcontainer_userdata_dict = NULL;
+static void * sofieldcontainer_userdata_mutex = NULL;
+
+class SoFieldContainerUserDataLock {
+public:
+  SoFieldContainerUserDataLock(void) : mutex(sofieldcontainer_userdata_mutex) {
+    if (this->mutex) { CC_MUTEX_LOCK(this->mutex); }
+  }
+  ~SoFieldContainerUserDataLock(void) {
+    if (this->mutex) { CC_MUTEX_UNLOCK(this->mutex); }
+  }
+private:
+  SoFieldContainerUserDataLock(const SoFieldContainerUserDataLock &);
+  SoFieldContainerUserDataLock & operator=(const SoFieldContainerUserDataLock &);
+  void * mutex;
+};
 
 void
 sofieldcontainer_userdata_cleanup(void)
 {
-  delete sofieldcontainer_userdata_dict;
-  sofieldcontainer_userdata_dict = NULL;
+  {
+    SoFieldContainerUserDataLock lock;
+    delete sofieldcontainer_userdata_dict;
+    sofieldcontainer_userdata_dict = NULL;
+  }
+  CC_MUTEX_DESTRUCT(sofieldcontainer_userdata_mutex);
 }
 
 // *************************************************************************
@@ -144,7 +175,10 @@ SoFieldContainer::~SoFieldContainer()
   // area that this destructed instance is placed at. So we must
   // remove our entry (if any -- we can just ignore the return value,
   // no harm is done if no data was set for this instance).
-  (void)sofieldcontainer_userdata_dict->erase(this);
+  SoFieldContainerUserDataLock lock;
+  if (sofieldcontainer_userdata_dict) {
+    (void)sofieldcontainer_userdata_dict->erase(this);
+  }
 }
 
 // *************************************************************************
@@ -248,6 +282,7 @@ SoFieldContainer::initClass(void)
   SoFieldContainer::classTypeId =
     SoType::createType(inherited::getClassTypeId(), "FieldContainer", NULL);
 
+  CC_MUTEX_CONSTRUCT(sofieldcontainer_userdata_mutex);
   sofieldcontainer_userdata_dict = new UserDataMap;
   coin_atexit(sofieldcontainer_userdata_cleanup, CC_ATEXIT_NORMAL);
 
@@ -771,6 +806,10 @@ SoFieldContainer::getFieldData(void) const
   engine / dragger / whatever subclasses which need to account for
   internal data that are not handled automatically.
 
+  Non-NULL user data set with setUserData() is copied as the same pointer.
+  Coin does not clone or take ownership of the pointed-to object; the
+  application must manage its lifetime across both containers.
+
   For copying nodes from application code, you should not invoke this
   function directly, but rather call the SoNode::copy() function:
 
@@ -807,7 +846,9 @@ SoFieldContainer::copyContents(const SoFieldContainer * from,
   this->setName(from->getName());
   this->donotify = from->donotify;
   this->copyFieldValues(from, copyconnections);
-  if (from->getUserData()) this->setUserData(from->getUserData());
+  // User data is borrowed and is copied as the same pointer.
+  void * userdata = from->getUserData();
+  if (userdata) this->setUserData(userdata);
 }
 
 
@@ -844,9 +885,18 @@ SoFieldContainer::initCopyDict(void)
   // corresponding parallel lists, so they are stacked atop of the
   // already existing copy dictionaries (if any).
 
-  // Push on stack.
-  copydict->copiedinstancestack->insert(new SoFieldContainerCopyMap, 0);
-  copydict->contentscopiedstack->insert(new ContentsCopiedMap, 0);
+  std::unique_ptr<SoFieldContainerCopyMap> copiedinstances(new SoFieldContainerCopyMap);
+  std::unique_ptr<ContentsCopiedMap> contentscopied(new ContentsCopiedMap);
+  copydict->copiedinstancestack->insert(copiedinstances.get(), 0);
+  try {
+    copydict->contentscopiedstack->insert(contentscopied.get(), 0);
+  }
+  catch (...) {
+    copydict->copiedinstancestack->remove(0);
+    throw;
+  }
+  copiedinstances.release();
+  contentscopied.release();
 }
 
 
@@ -1020,14 +1070,22 @@ SoFieldContainer::copyDone(void)
   assert(copiedinstances);
   assert(contentscopied);
 
-  // unref all copied instances. See comment in addCopy().
+  // Release every dictionary reference even if an extension's destroy()
+  // throws. Keep this frame active during the releases, then remove it
+  // before propagating the first exception to a non-destructor caller.
+  std::exception_ptr failure;
   for(
       SoFieldContainerCopyMap::const_iterator iter =
        copiedinstances->const_begin();
       iter!=copiedinstances->const_end();
       ++iter
       ) {
-    iter->obj->unref();
+    try {
+      iter->obj->unref();
+    }
+    catch (...) {
+      if (!failure) failure = std::current_exception();
+    }
   }
 
 
@@ -1037,6 +1095,107 @@ SoFieldContainer::copyDone(void)
   // Pop off stack.
   copydict->copiedinstancestack->remove(0);
   copydict->contentscopiedstack->remove(0);
+
+  if (failure) std::rethrow_exception(failure);
+}
+
+static void
+sofieldcontainer_clear_copy_field(SoField * field)
+{
+  if (!field) return;
+  try {
+    field->disconnect();
+
+    const SoType type = field->getTypeId();
+    if (type.isDerivedFrom(SoSFNode::getClassTypeId())) {
+      static_cast<SoSFNode *>(field)->setValue(NULL);
+    }
+    else if (type.isDerivedFrom(SoMFNode::getClassTypeId())) {
+      static_cast<SoMFNode *>(field)->deleteValues(0);
+    }
+    else if (type.isDerivedFrom(SoSFEngine::getClassTypeId())) {
+      static_cast<SoSFEngine *>(field)->setValue(NULL);
+    }
+    else if (type.isDerivedFrom(SoMFEngine::getClassTypeId())) {
+      static_cast<SoMFEngine *>(field)->deleteValues(0);
+    }
+    else if (type.isDerivedFrom(SoSFPath::getClassTypeId())) {
+      static_cast<SoSFPath *>(field)->setValue(NULL);
+    }
+    else if (type.isDerivedFrom(SoMFPath::getClassTypeId())) {
+      static_cast<SoMFPath *>(field)->deleteValues(0);
+    }
+  }
+  catch (...) {
+  }
+}
+
+static void
+sofieldcontainer_break_copy_references(SoFieldContainer * copy)
+{
+  try {
+    copy->enableNotify(FALSE);
+  }
+  catch (...) {
+  }
+
+  bool clearedfields = false;
+  try {
+    SoFieldList fields;
+    const int numfields = copy->getAllFields(fields);
+    for (int i = 0; i < numfields; ++i) {
+      sofieldcontainer_clear_copy_field(fields[i]);
+    }
+    clearedfields = true;
+  }
+  catch (...) {
+  }
+
+  if (!clearedfields) {
+    try {
+      const SoFieldData * fd = copy->getFieldData();
+      if (fd) {
+        const int numfields = fd->getNumFields();
+        for (int i = 0; i < numfields; ++i) {
+          sofieldcontainer_clear_copy_field(fd->getField(copy, i));
+        }
+      }
+    }
+    catch (...) {
+    }
+  }
+
+  try {
+    SoNode * node = coin_safe_cast<SoNode *>(copy);
+    if (node) {
+      SoChildList * children = node->getChildren();
+      if (children) children->truncate(0);
+    }
+  }
+  catch (...) {
+  }
+}
+
+void
+sofieldcontainer_abort_copydict(void)
+{
+  sofieldcontainer_copydict * copydict = sofieldcontainer_get_copydict();
+  if (copydict->copiedinstancestack->getLength() > 0) {
+    SoFieldContainerCopyMap * copiedinstances = (*(copydict->copiedinstancestack))[0];
+    if (copiedinstances) {
+      // Break strong reference cycles created among newly copied instances
+      // before copyDone() releases the dictionary's own references.
+      for (SoFieldContainerCopyMap::const_iterator iter = copiedinstances->const_begin();
+           iter != copiedinstances->const_end();
+           ++iter) {
+        if (iter->obj && iter->obj != iter->key) {
+          sofieldcontainer_break_copy_references(
+            const_cast<SoFieldContainer *>(iter->obj));
+        }
+      }
+    }
+  }
+  SoFieldContainer::copyDone();
 }
 
 // Documented in superclass.
@@ -1266,18 +1425,32 @@ SoFieldContainer::getFieldsMemorySize(size_t & managed, size_t & unmanaged) cons
   that is in some way related to the field container. getUserData()
   can later be used to retrieve the pointer.
 
+  Coin does not own, delete, or clone \a userdata. A copied container
+  receives the same pointer, so the application must keep the pointed-to
+  object alive as long as either container may use it. Passing \c NULL
+  clears the value returned by getUserData(). Calls on distinct live
+  containers, and concurrent access to this container's user data, are
+  synchronized; the application must synchronize access to the
+  pointed-to object and the container's destruction separately.
+
   \sa getUserData()
   \since Coin 2.0
 */
 void
 SoFieldContainer::setUserData(void * userdata) const
 {
-  (void)sofieldcontainer_userdata_dict->put(this, userdata);
+  SoFieldContainerUserDataLock lock;
+  if (!sofieldcontainer_userdata_dict) return;
+  if (userdata) (void)sofieldcontainer_userdata_dict->put(this, userdata);
+  else (void)sofieldcontainer_userdata_dict->erase(this);
 }
 
 /*!
   Return the generic user data pointer for this field container, or
   NULL if no user data have been set.
+
+  The returned pointer is borrowed. Its lifetime is managed by the
+  application, including when another thread replaces the pointer.
 
   \sa setUserData()
   \since Coin 2.0
@@ -1286,7 +1459,9 @@ void *
 SoFieldContainer::getUserData(void) const
 {
   void * tmp = NULL;
-  if (sofieldcontainer_userdata_dict->get(this, tmp)) {
+  SoFieldContainerUserDataLock lock;
+  if (sofieldcontainer_userdata_dict &&
+      sofieldcontainer_userdata_dict->get(this, tmp)) {
     return tmp;
   }
   return NULL;

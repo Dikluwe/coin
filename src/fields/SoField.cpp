@@ -144,6 +144,7 @@ inline unsigned int SbHashFunc(const void * key) noexcept
 {
   return SbHashFunc(reinterpret_cast<size_t>(key));
 }
+#include "misc/SoDBP.h"
 #include "coindefs.h" // COIN_STUB(), COIN_CHECK_THREAD()
 
 #ifdef COIN_THREADSAFE
@@ -157,6 +158,18 @@ inline unsigned int SbHashFunc(const void * key) noexcept
 #define SOFIELD_RECUNLOCK
 
 #endif // !COIN_THREADSAFE
+
+namespace {
+// Keep the recursive field mutex balanced on recursive returns and exceptions.
+class SoFieldEvaluationLock {
+public:
+  SoFieldEvaluationLock() { SOFIELD_RECLOCK; }
+  ~SoFieldEvaluationLock() { SOFIELD_RECUNLOCK; }
+private:
+  SoFieldEvaluationLock(const SoFieldEvaluationLock &);
+  SoFieldEvaluationLock & operator=(const SoFieldEvaluationLock &);
+};
+}
 
 static const int SOFIELD_GET_STACKBUFFER_SIZE = 1024;
 // need one static mutex for field_buffer in SoField::get(SbString &)
@@ -1460,7 +1473,15 @@ SoField::startNotify(void)
 #endif // COIN_DEBUG
 
   SoDB::startNotify();
-  this->notify(&l);
+  try {
+    this->notify(&l);
+  }
+  catch (...) {
+    // Unwind this session without starting more sensor callbacks.
+    SoDBP::abortNotify();
+    throw;
+  }
+  // endNotify() consumes the session even if an immediate sensor throws.
   SoDB::endNotify();
 
 #if COIN_DEBUG
@@ -1540,24 +1561,30 @@ SoField::notify(SoNotList * nlist)
   if (this->isNotifyEnabled()) {
     SoFieldContainer * cont = this->getContainer();
     this->setStatusBits(FLAG_ISNOTIFIED);
-    SoNotRec rec(createNotRec(cont));
-    nlist->append(&rec, this);
-    nlist->setLastType(SoNotRec::CONTAINER); // FIXME: Not sure about this. 20000304 mortene.
+    try {
+      SoNotRec rec(createNotRec(cont));
+      nlist->append(&rec, this);
+      nlist->setLastType(SoNotRec::CONTAINER); // FIXME: Not sure about this. 20000304 mortene.
 
 #if COIN_DEBUG
-    if (wLevel>=3)
-      SoDebugError::postInfo("SoField::notify",
-                             "field %p, list %p", this, nlist);
+      if (wLevel>=3)
+        SoDebugError::postInfo("SoField::notify",
+                               "field %p, list %p", this, nlist);
 #endif // COIN_DEBUG
 
-    if (this->hasExtendedStorage() && this->storage->auditors.getLength()) {
-      // need to copy list first if we're going to notify the auditors
-      SoNotList listcopy(*nlist);
-      if (cont) cont->notify(nlist);
-      this->notifyAuditors(&listcopy);
+      if (this->hasExtendedStorage() && this->storage->auditors.getLength()) {
+        // need to copy list first if we're going to notify the auditors
+        SoNotList listcopy(*nlist);
+        if (cont) cont->notify(nlist);
+        this->notifyAuditors(&listcopy);
+      }
+      else {
+        if (cont) cont->notify(nlist);
+      }
     }
-    else {
-      if (cont) cont->notify(nlist);
+    catch (...) {
+      this->clearStatusBits(FLAG_ISNOTIFIED);
+      throw;
     }
     this->clearStatusBits(FLAG_ISNOTIFIED);
   }
@@ -2180,7 +2207,7 @@ SoField::evaluateField(void) const
   assert(this->storage != NULL);
 
   // lock _before_ testing FLAG_ISEVALUATING to be thread safe
-  SOFIELD_RECLOCK;
+  SoFieldEvaluationLock lock;
   // Recursive calls to SoField::evaluate() should _absolutely_ not
   // happen, as the state of the field variables might not be
   // consistent while evaluating.
@@ -2201,7 +2228,6 @@ SoField::evaluateField(void) const
                        "We strongly advise you to investigate and resolve "
                        "this issue before moving on.");
 #endif // COIN_DEBUG
-    SOFIELD_RECUNLOCK;
     return;
   }
 
@@ -2216,12 +2242,20 @@ SoField::evaluateField(void) const
   // pederb, 2002-10-04
   if (this->getStatus(FLAG_NEEDEVALUATION) && this->getStatus(FLAG_ENABLECONNECTS)) {
     that->setStatusBits(FLAG_ISEVALUATING);
-    this->evaluateConnection();
+    try {
+      this->evaluateConnection();
+    }
+    catch (...) {
+      // An override may have changed the value and cleared dirty before
+      // throwing. Leave the connection available for a later retry.
+      that->setDirty(TRUE);
+      that->clearStatusBits(FLAG_ISEVALUATING);
+      throw;
+    }
     that->clearStatusBits(FLAG_ISEVALUATING);
     // this will clear the NEEDEVALUATION flag
     that->setDirty(FALSE);
   }
-  SOFIELD_RECUNLOCK;
 }
 
 /*!
@@ -2515,9 +2549,13 @@ SoField::evaluateConnection(void) const
           SoField * that = const_cast<SoField *>(this); // cast away const
           // Copy data. Disable notification first since notification
           // has already been sent from the master.
-          SbBool oldnotify = that->enableNotify(FALSE);
+          struct RestoreNotifications {
+            SoField & field;
+            const SbBool enabled;
+            ~RestoreNotifications() { (void) this->field.enableNotify(this->enabled); }
+          };
+          const RestoreNotifications restore{*that, that->enableNotify(FALSE)};
           that->copyFrom(*master);
-          (void) that->enableNotify(oldnotify);
         }
       }
     }
@@ -2556,7 +2594,13 @@ SoField::valueChanged(SbBool resetdefault)
   if (this->changeStatusBits(FLAG_READONLY, TRUE)) {
     this->setDirty(FALSE);
     if (resetdefault) this->setDefault(FALSE);
-    if (this->container) this->startNotify();
+    try {
+      if (this->container) this->startNotify();
+    }
+    catch (...) {
+      this->clearStatusBits(FLAG_READONLY);
+      throw;
+    }
     this->clearStatusBits(FLAG_READONLY);
   }
 }
